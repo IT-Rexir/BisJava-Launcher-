@@ -26,7 +26,7 @@ jobs:
 
           mkdir -p /tmp/bisjava/extracted
 
-          echo "Downloading BisJava source ZIP..."
+          echo "Downloading BisJava source..."
 
           gh release download source-v1 \
             --repo "$GITHUB_REPOSITORY" \
@@ -36,7 +36,7 @@ jobs:
           ZIP=$(find /tmp/bisjava -maxdepth 1 -type f -name "*.zip" | head -n 1)
 
           if [ -z "$ZIP" ]; then
-            echo "ERROR: ZIP file not found."
+            echo "ERROR: BisJava ZIP not found."
             exit 1
           fi
 
@@ -44,9 +44,9 @@ jobs:
 
           unzip -q "$ZIP" -d /tmp/bisjava/extracted
 
-          echo "Extraction successful."
+          echo "Extraction complete."
 
-      - name: Locate source folder
+      - name: Locate source directory
         run: |
           set -e
 
@@ -60,34 +60,44 @@ jobs:
 
           echo "SOURCE=$SOURCE" >> "$GITHUB_ENV"
 
-      - name: Import source without GitHub workflows
+      - name: Copy BisJava source
         run: |
           set -e
 
-          echo "Importing BisJava files..."
+          echo "Copying source files..."
 
-          # Copy source while excluding its GitHub configuration.
           rsync -a \
-            --exclude='.github/' \
-            --exclude='.git/' \
+            --exclude='.github' \
+            --exclude='.git' \
             "$SOURCE"/ ./
 
-          echo "Source files copied."
+          echo "Source copied."
 
-      - name: Verify repository workflows
+      - name: Restore original GitHub workflows
         run: |
           set -e
 
-          echo "Checking original workflow files..."
+          # Remove imported GitHub configuration
+          rm -rf .github
 
-          if [ ! -f .github/workflows/import-bisjava-zip.yml ]; then
-            echo "ERROR: Import workflow is missing."
-            exit 1
-          fi
+          # Restore the original repository configuration
+          git checkout HEAD -- .github
 
-          echo "Original import workflow preserved."
+          echo "Original GitHub workflows restored."
 
-      - name: Commit and push BisJava source
+      - name: Verify workflow files
+        run: |
+          set -e
+
+          echo "Checking original workflows..."
+
+          find .github/workflows -maxdepth 1 -type f -print
+
+          test -f .github/workflows/import-bisjava-zip.yml
+
+          echo "Import workflow preserved."
+
+      - name: Commit and push source
         run: |
           set -e
 
@@ -96,6 +106,9 @@ jobs:
 
           git add -A
 
+          # Never include changes to GitHub Actions workflows
+          git restore --staged --worktree .github
+
           if git diff --cached --quiet; then
             echo "No changes to import."
           else
@@ -103,13 +116,13 @@ jobs:
             git push origin HEAD:main
           fi
 
-      - name: Verify import
+      - name: Verify imported source
         run: |
           set -e
 
-          echo "Verifying imported source..."
+          echo "Checking BisJava source..."
 
           test -f README.md
 
           echo "README.md found."
-          echo "BisJava source import completed successfully."
+          echo "BisJava source import completed."
