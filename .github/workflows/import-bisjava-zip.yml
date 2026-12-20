@@ -20,7 +20,7 @@ jobs:
           ref: main
           fetch-depth: 0
 
-      - name: Download BisJava ZIP from Release
+      - name: Download BisJava ZIP
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -29,7 +29,7 @@ jobs:
           mkdir -p /tmp/bisjava
           mkdir -p /tmp/bisjava/extracted
 
-          echo "Downloading source-v1 release..."
+          echo "Downloading BisJava source..."
 
           gh release download source-v1 \
             --repo "$GITHUB_REPOSITORY" \
@@ -39,17 +39,17 @@ jobs:
           ZIP=$(find /tmp/bisjava -maxdepth 1 -type f -name "*.zip" | head -n 1)
 
           if [ -z "$ZIP" ]; then
-            echo "ERROR: No ZIP asset found in source-v1."
+            echo "ERROR: ZIP file not found."
             exit 1
           fi
 
-          echo "Found ZIP: $ZIP"
+          echo "ZIP found: $ZIP"
 
           unzip -q "$ZIP" -d /tmp/bisjava/extracted
 
-          echo "ZIP extraction completed."
+          echo "Extraction completed."
 
-      - name: Import source into main
+      - name: Import BisJava source
         run: |
           set -e
 
@@ -61,12 +61,16 @@ jobs:
             SOURCE="$EXTRACTED"
           fi
 
+          echo "Importing source files..."
+
           cp -a "$SOURCE"/. .
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git add -A
+          # Exclude Android workflow because the token
+          # does not have permission to create workflow files.
+          git add -A -- . ':(exclude).github/workflows/android.yml'
 
           if git diff --cached --quiet; then
             echo "No changes to import."
@@ -75,14 +79,10 @@ jobs:
             git push origin HEAD:main
           fi
 
-      - name: Verify imported files
+      - name: Verify import
         run: |
-          echo "Checking imported source..."
+          echo "Checking imported files..."
 
-          if [ -f README.md ]; then
-            echo "README.md found."
-          else
-            echo "WARNING: README.md not found."
-          fi
+          test -f README.md && echo "README found."
 
-          echo "BisJava import workflow finished."
+          echo "BisJava source import completed."
