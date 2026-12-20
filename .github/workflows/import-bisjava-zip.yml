@@ -8,35 +8,62 @@ on:
 
 permissions:
   contents: write
-  actions: write
 
 jobs:
   import:
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Download release ZIP
+      - name: Download BisJava source ZIP
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p /tmp/bisjava
-          gh release download "${GITHUB_REF_NAME}" \
+
+          gh release download source-v1 \
+            --repo "$GITHUB_REPOSITORY" \
             --pattern "*.zip" \
             --dir /tmp/bisjava
-          unzip -q /tmp/bisjava/*.zip -d /tmp/bisjava/extracted
 
-      - name: Import source
-        run: |
-          SOURCE=$(find /tmp/bisjava/extracted -mindepth 1 -maxdepth 1 -type d | head -1)
-          test -n "$SOURCE"
-          cp -a "$SOURCE"/. .
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+users.noreply.github.com"
-          git add -A
-          if ! git diff --cached --quiet; then
-            git commit -m "Import BisJava source"
-            git push
+          ZIP=$(find /tmp/bisjava -maxdepth 1 -type f -name "*.zip" | head -n 1)
+
+          if [ -z "$ZIP" ]; then
+            echo "ERROR: BisJava ZIP was not found in the Release."
+            exit 1
           fi
+
+          echo "ZIP found: $ZIP"
+
+          mkdir -p /tmp/bisjava/extracted
+          unzip -q "$ZIP" -d /tmp/bisjava/extracted
+
+      - name: Import BisJava source
+        run: |
+          SOURCE=$(find /tmp/bisjava/extracted -mindepth 1 -maxdepth 1 -type d | head -n 1)
+
+          if [ -z "$SOURCE" ]; then
+            SOURCE="/tmp/bisjava/extracted"
+          fi
+
+          cp -a "$SOURCE"/. .
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -A
+
+          if git diff --cached --quiet; then
+            echo "No source changes to import."
+          else
+            git commit -m "Import BisJava source"
+            git push origin HEAD:main
+          fi
+
+      - name: Import result
+        run: |
+          echo "BisJava source import completed."
