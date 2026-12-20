@@ -3,9 +3,11 @@ name: BisMC Launcher Android
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
     tags:
       - "v*"
+
   workflow_dispatch:
 
 permissions:
@@ -17,72 +19,122 @@ concurrency:
 
 jobs:
   build-android:
-    name: Build BisMC Launcher ARM64
+    name: Build BisMC Launcher ARM64 APK
     runs-on: ubuntu-latest
     timeout-minutes: 360
 
     steps:
+      # 1. Get source code
       - name: Checkout source
         uses: actions/checkout@v4
 
+      # 2. Python
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
+      # 3. Java
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "25"
 
+      # 4. Android SDK
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: ""
 
+      # 5. Install required Android packages
       - name: Install Android SDK packages
+        shell: bash
         run: |
+          set -euo pipefail
+
+          yes | sdkmanager --licenses
+
           sdkmanager --install \
             "platform-tools" \
             "platforms;android-36" \
             "build-tools;35.0.0" \
             "ndk;28.2.13676358"
 
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      # 6. Rust toolchain
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
           components: rust-src
 
+      # 7. Cargo NDK
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
 
+      # 8. Rust cache
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
           cache-all-crates: true
 
-      - name: Prepare Android native build
-        run: python3 tools/android_native_sdk.py prepare
+      # 9. Check build environment
+      - name: Verify build tools
+        run: |
+          rustc --version
+          cargo --version
+          java -version
+          python3 --version
+          sdkmanager --version
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME"
 
+      # 10. Prepare native Android SDK
+      - name: Prepare Android native build
+        run: |
+          python3 tools/android_native_sdk.py prepare
+
+      # 11. Build APK
       - name: Build BisMC Launcher APK
         env:
           CARGO_INCREMENTAL: "0"
+          RUSTFLAGS: "-C prefer-dynamic"
         run: |
-          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
-          export RUSTFLAGS="-C prefer-dynamic"
           python3 packaging/android/build_apk.py \
             --abi arm64-v8a \
             --profile quick
 
-      - name: Prepare APK artifact
+      # 12. Verify APK
+      - name: Verify APK
+        run: |
+          APK="target/android/starling-0.9.0-arm64-v8a.apk"
+
+          if [ ! -f "$APK" ]; then
+            echo "ERROR: APK not found!"
+            echo "Available APK files:"
+            find target -type f -name "*.apk" || true
+            exit 1
+          fi
+
+          ls -lh "$APK"
+
+      # 13. Prepare output
+      - name: Prepare BisMC release files
         run: |
           mkdir -p target/bismc
+
           cp target/android/starling-0.9.0-arm64-v8a.apk \
             target/bismc/BisMC-Launcher-0.9.0-ARM64.apk
-          sha256sum target/bismc/BisMC-Launcher-0.9.0-ARM64.apk \
+
+          sha256sum \
+            target/bismc/BisMC-Launcher-0.9.0-ARM64.apk \
             > target/bismc/SHA256SUMS.txt
 
-      - name: Upload installable APK
+      # 14. Upload APK
+      - name: Upload Android APK
         uses: actions/upload-artifact@v4
         with:
           name: BisMC-Launcher-Android-ARM64
@@ -90,6 +142,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      # 15. Publish GitHub Release on version tag
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
