@@ -24,36 +24,50 @@ jobs:
     timeout-minutes: 360
 
     steps:
-      # 1. Get source code
+      # 1. Checkout repository
       - name: Checkout source
         uses: actions/checkout@v4
 
-      # 2. Python
+      # 2. Setup Python
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      # 3. Java
+      # 3. Setup Java
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "25"
 
-      # 4. Android SDK
+      # 4. Setup Android SDK
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
           packages: ""
 
-      # 5. Install required Android packages
+      # 5. Accept licenses and install Android packages
       - name: Install Android SDK packages
         shell: bash
         run: |
           set -euo pipefail
 
+          echo "Accepting Android SDK licenses..."
+
+          set +e
           yes | sdkmanager --licenses
+          SDK_STATUS=${PIPESTATUS[1]}
+          set -e
+
+          if [ "$SDK_STATUS" -ne 0 ]; then
+            echo "Android SDK license acceptance failed."
+            exit "$SDK_STATUS"
+          fi
+
+          echo "SDK licenses accepted."
+
+          echo "Installing Android packages..."
 
           sdkmanager --install \
             "platform-tools" \
@@ -62,42 +76,56 @@ jobs:
             "ndk;28.2.13676358"
 
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
 
-      # 6. Rust toolchain
+          echo "Android SDK installation completed."
+
+      # 6. Setup Rust
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
           components: rust-src
 
-      # 7. Cargo NDK
+      # 7. Install cargo-ndk
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
 
-      # 8. Rust cache
+      # 8. Cache Rust build
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
           cache-all-crates: true
 
-      # 9. Check build environment
-      - name: Verify build tools
+      # 9. Verify environment
+      - name: Verify build environment
+        shell: bash
         run: |
+          set -euo pipefail
+
+          echo "Rust:"
           rustc --version
           cargo --version
+
+          echo "Java:"
           java -version
+
+          echo "Python:"
           python3 --version
+
+          echo "Android SDK:"
           sdkmanager --version
+
           echo "ANDROID_HOME=$ANDROID_HOME"
           echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME"
 
-      # 10. Prepare native Android SDK
+      # 10. Prepare native Android build
       - name: Prepare Android native build
         run: |
           python3 tools/android_native_sdk.py prepare
 
-      # 11. Build APK
+      # 11. Build BisMC APK
       - name: Build BisMC Launcher APK
         env:
           CARGO_INCREMENTAL: "0"
@@ -107,33 +135,43 @@ jobs:
             --abi arm64-v8a \
             --profile quick
 
-      # 12. Verify APK
+      # 12. Verify generated APK
       - name: Verify APK
+        shell: bash
         run: |
+          set -euo pipefail
+
           APK="target/android/starling-0.9.0-arm64-v8a.apk"
 
           if [ ! -f "$APK" ]; then
-            echo "ERROR: APK not found!"
-            echo "Available APK files:"
+            echo "ERROR: APK was not generated."
+            echo "Searching for APK files..."
             find target -type f -name "*.apk" || true
             exit 1
           fi
 
+          echo "APK generated successfully:"
           ls -lh "$APK"
 
-      # 13. Prepare output
-      - name: Prepare BisMC release files
+      # 13. Prepare BisMC files
+      - name: Prepare release files
+        shell: bash
         run: |
+          set -euo pipefail
+
           mkdir -p target/bismc
 
-          cp target/android/starling-0.9.0-arm64-v8a.apk \
+          cp \
+            target/android/starling-0.9.0-arm64-v8a.apk \
             target/bismc/BisMC-Launcher-0.9.0-ARM64.apk
 
           sha256sum \
             target/bismc/BisMC-Launcher-0.9.0-ARM64.apk \
             > target/bismc/SHA256SUMS.txt
 
-      # 14. Upload APK
+          echo "Release files prepared."
+
+      # 14. Upload APK artifact
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
         with:
@@ -142,7 +180,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      # 15. Publish GitHub Release on version tag
+      # 15. Publish GitHub Release
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
