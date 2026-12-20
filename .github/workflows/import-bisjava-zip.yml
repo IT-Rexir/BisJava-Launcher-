@@ -26,10 +26,7 @@ jobs:
         run: |
           set -e
 
-          mkdir -p /tmp/bisjava
           mkdir -p /tmp/bisjava/extracted
-
-          echo "Downloading BisJava source..."
 
           gh release download source-v1 \
             --repo "$GITHUB_REPOSITORY" \
@@ -39,15 +36,12 @@ jobs:
           ZIP=$(find /tmp/bisjava -maxdepth 1 -type f -name "*.zip" | head -n 1)
 
           if [ -z "$ZIP" ]; then
-            echo "ERROR: ZIP file not found."
+            echo "ERROR: ZIP not found in Release."
             exit 1
           fi
 
-          echo "ZIP found: $ZIP"
-
+          echo "Found: $ZIP"
           unzip -q "$ZIP" -d /tmp/bisjava/extracted
-
-          echo "Extraction completed."
 
       - name: Import BisJava source
         run: |
@@ -61,16 +55,14 @@ jobs:
             SOURCE="$EXTRACTED"
           fi
 
-          echo "Importing source files..."
-
+          echo "Copying BisJava source..."
           cp -a "$SOURCE"/. .
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          # Exclude Android workflow because the token
-          # does not have permission to create workflow files.
-          git add -A -- . ':(exclude).github/workflows/android.yml'
+          # Exclude every workflow file to avoid GitHub App permission errors.
+          git add -A -- . ':(exclude).github/workflows/**'
 
           if git diff --cached --quiet; then
             echo "No changes to import."
@@ -83,6 +75,10 @@ jobs:
         run: |
           echo "Checking imported files..."
 
-          test -f README.md && echo "README found."
+          if [ ! -f README.md ]; then
+            echo "WARNING: README.md missing."
+          else
+            echo "README.md found."
+          fi
 
           echo "BisJava source import completed."
