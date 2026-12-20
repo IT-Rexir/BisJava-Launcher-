@@ -1,0 +1,102 @@
+
+name: BisMC Launcher Android
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bismc-android-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-android:
+    name: Build BisMC Launcher ARM64
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;35.0.0" \
+            "ndk;28.2.13676358"
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+          components: rust-src
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-all-crates: true
+
+      - name: Prepare Android native build
+        run: python3 tools/android_native_sdk.py prepare
+
+      - name: Build BisMC Launcher APK
+        env:
+          CARGO_INCREMENTAL: "0"
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          export RUSTFLAGS="-C prefer-dynamic"
+          python3 packaging/android/build_apk.py \
+            --abi arm64-v8a \
+            --profile quick
+
+      - name: Prepare APK artifact
+        run: |
+          mkdir -p target/bismc
+          cp target/android/starling-0.9.0-arm64-v8a.apk \
+            target/bismc/BisMC-Launcher-0.9.0-ARM64.apk
+          sha256sum target/bismc/BisMC-Launcher-0.9.0-ARM64.apk \
+            > target/bismc/SHA256SUMS.txt
+
+      - name: Upload installable APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: BisMC-Launcher-Android-ARM64
+          path: target/bismc/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: BisMC Launcher ${{ github.ref_name }}
+          generate_release_notes: true
+          prerelease: true
+          files: |
+            target/bismc/BisMC-Launcher-0.9.0-ARM64.apk
+            target/bismc/SHA256SUMS.txt
