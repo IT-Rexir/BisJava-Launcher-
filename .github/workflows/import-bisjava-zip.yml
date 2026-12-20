@@ -17,13 +17,19 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          ref: main
           fetch-depth: 0
 
-      - name: Download BisJava source ZIP
+      - name: Download BisJava ZIP from Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -e
+
           mkdir -p /tmp/bisjava
+          mkdir -p /tmp/bisjava/extracted
+
+          echo "Downloading source-v1 release..."
 
           gh release download source-v1 \
             --repo "$GITHUB_REPOSITORY" \
@@ -33,21 +39,26 @@ jobs:
           ZIP=$(find /tmp/bisjava -maxdepth 1 -type f -name "*.zip" | head -n 1)
 
           if [ -z "$ZIP" ]; then
-            echo "ERROR: BisJava ZIP was not found in the Release."
+            echo "ERROR: No ZIP asset found in source-v1."
             exit 1
           fi
 
-          echo "ZIP found: $ZIP"
+          echo "Found ZIP: $ZIP"
 
-          mkdir -p /tmp/bisjava/extracted
           unzip -q "$ZIP" -d /tmp/bisjava/extracted
 
-      - name: Import BisJava source
+          echo "ZIP extraction completed."
+
+      - name: Import source into main
         run: |
-          SOURCE=$(find /tmp/bisjava/extracted -mindepth 1 -maxdepth 1 -type d | head -n 1)
+          set -e
+
+          EXTRACTED="/tmp/bisjava/extracted"
+
+          SOURCE=$(find "$EXTRACTED" -mindepth 1 -maxdepth 1 -type d | head -n 1)
 
           if [ -z "$SOURCE" ]; then
-            SOURCE="/tmp/bisjava/extracted"
+            SOURCE="$EXTRACTED"
           fi
 
           cp -a "$SOURCE"/. .
@@ -58,12 +69,20 @@ jobs:
           git add -A
 
           if git diff --cached --quiet; then
-            echo "No source changes to import."
+            echo "No changes to import."
           else
-            git commit -m "Import BisJava source"
+            git commit -m "Import BisJava initial source"
             git push origin HEAD:main
           fi
 
-      - name: Import result
+      - name: Verify imported files
         run: |
-          echo "BisJava source import completed."
+          echo "Checking imported source..."
+
+          if [ -f README.md ]; then
+            echo "README.md found."
+          else
+            echo "WARNING: README.md not found."
+          fi
+
+          echo "BisJava import workflow finished."
