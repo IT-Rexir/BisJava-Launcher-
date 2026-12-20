@@ -26,6 +26,8 @@ jobs:
 
           mkdir -p /tmp/bisjava/extracted
 
+          echo "Downloading BisJava source ZIP..."
+
           gh release download source-v1 \
             --repo "$GITHUB_REPOSITORY" \
             --pattern "*.zip" \
@@ -33,37 +35,59 @@ jobs:
 
           ZIP=$(find /tmp/bisjava -maxdepth 1 -type f -name "*.zip" | head -n 1)
 
-          test -n "$ZIP" || {
-            echo "ERROR: ZIP not found."
+          if [ -z "$ZIP" ]; then
+            echo "ERROR: ZIP file not found."
             exit 1
-          }
+          fi
+
+          echo "ZIP found: $ZIP"
 
           unzip -q "$ZIP" -d /tmp/bisjava/extracted
 
-      - name: Copy source
+          echo "Extraction successful."
+
+      - name: Locate source folder
         run: |
           set -e
 
           EXTRACTED="/tmp/bisjava/extracted"
+
           SOURCE=$(find "$EXTRACTED" -mindepth 1 -maxdepth 1 -type d | head -n 1)
 
           if [ -z "$SOURCE" ]; then
             SOURCE="$EXTRACTED"
           fi
 
-          cp -a "$SOURCE"/. .
+          echo "SOURCE=$SOURCE" >> "$GITHUB_ENV"
 
-      - name: Preserve existing GitHub workflows
+      - name: Import source without GitHub workflows
         run: |
           set -e
 
-          if [ -d .github/workflows ]; then
-            git restore --source=HEAD --staged --worktree .github/workflows/
+          echo "Importing BisJava files..."
+
+          # Copy source while excluding its GitHub configuration.
+          rsync -a \
+            --exclude='.github/' \
+            --exclude='.git/' \
+            "$SOURCE"/ ./
+
+          echo "Source files copied."
+
+      - name: Verify repository workflows
+        run: |
+          set -e
+
+          echo "Checking original workflow files..."
+
+          if [ ! -f .github/workflows/import-bisjava-zip.yml ]; then
+            echo "ERROR: Import workflow is missing."
+            exit 1
           fi
 
-          echo "Original repository workflows preserved."
+          echo "Original import workflow preserved."
 
-      - name: Commit and push source
+      - name: Commit and push BisJava source
         run: |
           set -e
 
@@ -81,6 +105,11 @@ jobs:
 
       - name: Verify import
         run: |
-          echo "BisJava source import completed."
+          set -e
+
+          echo "Verifying imported source..."
+
           test -f README.md
-          echo "README.md verified."
+
+          echo "README.md found."
+          echo "BisJava source import completed successfully."
