@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   build-android:
-    name: Build BisMC Launcher APK
+    name: Build and Release BisMC APK
     runs-on: ubuntu-latest
     timeout-minutes: 120
 
@@ -30,23 +30,23 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up Java
+      - name: Setup Java 25
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "25"
 
-      - name: Set up Python
+      - name: Setup Python 3.12
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Set up Rust
+      - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
 
-      - name: Set up Android SDK
+      - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
       - name: Install Android SDK packages
@@ -64,17 +64,17 @@ jobs:
           echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
 
-      - name: Accept Android licenses
+      - name: Accept Android SDK licenses
         shell: bash
         run: |
           set +e
           yes | sdkmanager --licenses
-          SDK_STATUS=${PIPESTATUS[1]}
+          STATUS=${PIPESTATUS[1]}
           set -e
 
-          if [ "$SDK_STATUS" -ne 0 ]; then
+          if [ "$STATUS" -ne 0 ]; then
             echo "Android SDK license acceptance failed."
-            exit "$SDK_STATUS"
+            exit "$STATUS"
           fi
 
       - name: Install cargo-ndk
@@ -87,20 +87,23 @@ jobs:
         with:
           key: bismc-android-arm64
 
-      - name: Verify build files
+      - name: Verify project
         shell: bash
         run: |
           set -euo pipefail
 
-          test -f packaging/android/build_apk.py
+          if [ ! -f packaging/android/build_apk.py ]; then
+            echo "ERROR: Android build script not found."
+            exit 1
+          fi
 
-          echo "Source verification passed."
+          echo "Project verification successful."
           python3 --version
           rustc --version
           cargo --version
           java -version
 
-      - name: Build BisMC Android APK
+      - name: Build Android APK
         shell: bash
         run: |
           set -euo pipefail
@@ -111,21 +114,42 @@ jobs:
             --abi arm64-v8a \
             --profile quick
 
-      - name: Prepare BisMC Release APK
+      - name: Detect and prepare BisMC APK
         shell: bash
         run: |
           set -euo pipefail
 
-          APK="target/android/starling-0.9.0-arm64-v8a.apk"
+          echo "Searching for generated APK files..."
 
-          echo "Checking generated APK..."
+          find target -type f -name "*.apk" -print
 
-          if [ ! -f "$APK" ]; then
-            echo "ERROR: APK was not generated."
-            echo "Available APK files:"
-            find target -type f -name "*.apk" -print || true
+          APK=""
+
+          for CANDIDATE in \
+            "target/android/bismc-0.9.0-arm64-v8a.apk" \
+            "target/android/starling-0.9.0-arm64-v8a.apk"
+          do
+            if [ -f "$CANDIDATE" ]; then
+              APK="$CANDIDATE"
+              break
+            fi
+          done
+
+          if [ -z "$APK" ]; then
+            APK=$(find target/android -maxdepth 1 -type f \
+              -name "*.apk" \
+              ! -name "unsigned.apk" \
+              ! -name "aligned.apk" \
+              ! -name "base.apk" \
+              | head -n 1 || true)
+          fi
+
+          if [ -z "$APK" ] || [ ! -f "$APK" ]; then
+            echo "ERROR: No final APK was found."
             exit 1
           fi
+
+          echo "Selected APK: $APK"
 
           mkdir -p target/bismc-release
 
@@ -136,10 +160,26 @@ jobs:
             target/bismc-release/BisMC-Launcher-0.9.0-ARM64.apk \
             > target/bismc-release/SHA256SUMS.txt
 
-          echo "Release files:"
+          echo "Release package prepared:"
           ls -lh target/bismc-release/
 
           file target/bismc-release/BisMC-Launcher-0.9.0-ARM64.apk
+
+      - name: Verify APK package
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APK="target/bismc-release/BisMC-Launcher-0.9.0-ARM64.apk"
+
+          test -s "$APK"
+
+          if ! unzip -t "$APK" >/dev/null; then
+            echo "ERROR: APK archive verification failed."
+            exit 1
+          fi
+
+          echo "APK archive verification successful."
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -148,11 +188,12 @@ jobs:
           name: BisMC Launcher ${{ github.ref_name }}
           body: |
             # BISMC LAUNCHER
+
             **AETHER FORGE × NEON CORE**
 
             Built Beyond Vanilla.
 
-            Android ARM64 APK release.
+            Android ARM64 release.
 
             Included:
             - BisMC Launcher APK
