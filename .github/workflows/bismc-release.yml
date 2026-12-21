@@ -23,7 +23,6 @@ jobs:
     env:
       CARGO_INCREMENTAL: 0
       CARGO_TERM_COLOR: always
-      ANDROID_HOME: ${{ env.ANDROID_HOME }}
 
     steps:
       - name: Checkout source
@@ -31,7 +30,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up Java 25
+      - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -47,7 +46,7 @@ jobs:
         with:
           targets: aarch64-linux-android
 
-      - name: Install Android SDK
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
       - name: Install Android SDK packages
@@ -83,25 +82,25 @@ jobs:
         run: |
           cargo install cargo-ndk --locked
 
-      - name: Cache Rust build
+      - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
           key: bismc-android-arm64
 
-      - name: Verify source files
+      - name: Verify build files
         shell: bash
         run: |
           set -euo pipefail
 
           test -f packaging/android/build_apk.py
 
-          echo "BisMC Android build script found."
+          echo "Source verification passed."
           python3 --version
           rustc --version
           cargo --version
           java -version
 
-      - name: Build Android APK
+      - name: Build BisMC Android APK
         shell: bash
         run: |
           set -euo pipefail
@@ -118,6 +117,8 @@ jobs:
           set -euo pipefail
 
           APK="target/android/starling-0.9.0-arm64-v8a.apk"
+
+          echo "Checking generated APK..."
 
           if [ ! -f "$APK" ]; then
             echo "ERROR: APK was not generated."
@@ -146,18 +147,19 @@ jobs:
           tag_name: ${{ github.ref_name }}
           name: BisMC Launcher ${{ github.ref_name }}
           body: |
-            # BisMC Launcher
+            # BISMC LAUNCHER
+            **AETHER FORGE × NEON CORE**
 
-            **Built Beyond Vanilla**
+            Built Beyond Vanilla.
 
-            Android ARM64 release.
+            Android ARM64 APK release.
 
-            Features and compatibility depend on the included
-            source implementation and tested support.
+            Included:
+            - BisMC Launcher APK
+            - SHA256 checksum
 
-            APK: BisMC-Launcher-0.9.0-ARM64.apk
-
-            SHA256 checksum included.
+            Compatibility depends on the implemented
+            and tested features of this build.
           files: |
             target/bismc-release/BisMC-Launcher-0.9.0-ARM64.apk
             target/bismc-release/SHA256SUMS.txt
