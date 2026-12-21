@@ -1,60 +1,58 @@
 
-name: BISMC RELEASE FIXED
+name: BisMC Launcher - Android APK Build (Fixed)
 
 on:
   workflow_dispatch:
-    inputs:
-      release_tag:
-        description: "Release version"
-        required: true
-        default: "v0.9.0"
-        type: string
 
   push:
+    branches:
+      - main
     tags:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: bismc-release-${{ github.ref }}
+  group: bismc-android-build-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  build:
-    name: Build BisMC Android APK
-    runs-on: ubuntu-latest
+  build-android:
+    name: Build BisMC Launcher APK
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
 
-    env:
-      CARGO_INCREMENTAL: 0
-      CARGO_TERM_COLOR: always
-
     steps:
-      - name: Checkout source
+      # 1. Download source
+      - name: Checkout Repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          submodules: recursive
 
-      - name: Setup Java
+      # 2. Install Java
+      - name: Setup Java 25
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "25"
 
+      # 3. Install Python
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
+      # 4. Install Rust
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
+          components: rust-src
 
-      # Do not use setup-android here.
-      # It can attempt to install the obsolete "tools" package.
+      # 5. Configure Android SDK manually
+      # IMPORTANT: Do not use android-actions/setup-android@v3.
       - name: Configure Android SDK
         shell: bash
         run: |
@@ -68,151 +66,146 @@ jobs:
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
 
           echo "$SDK/platform-tools" >> "$GITHUB_PATH"
-          echo "$SDK/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
 
-          if [ -x "$SDK/cmdline-tools/16.0/bin/sdkmanager" ]; then
-            echo "Using existing Android command-line tools."
-          elif [ -x "$SDK/cmdline-tools/latest/bin/sdkmanager" ]; then
-            echo "Using latest Android command-line tools."
-          else
-            echo "ERROR: sdkmanager not found."
-            find "$SDK/cmdline-tools" -name sdkmanager -type f || true
-            exit 1
-          fi
-
-      - name: Install Android SDK packages
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" \
-            -name sdkmanager -type f | sort | tail -n 1)"
+          SDKMANAGER="$(find "$SDK/cmdline-tools" \
+            -type f -name sdkmanager | sort -V | tail -n 1)"
 
           if [ -z "$SDKMANAGER" ]; then
-            echo "ERROR: sdkmanager unavailable."
+            echo "ERROR: sdkmanager not found."
+            find "$SDK" -name sdkmanager -print || true
             exit 1
           fi
 
-          "$SDKMANAGER" --install \
+          echo "SDK Manager: $SDKMANAGER"
+
+          # Accept Android SDK licenses.
+          set +e
+          yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses
+          LICENSE_STATUS=${PIPESTATUS[1]}
+          set -e
+
+          if [ "$LICENSE_STATUS" -ne 0 ]; then
+            echo "ERROR: Android SDK license acceptance failed."
+            exit "$LICENSE_STATUS"
+          fi
+
+          # Install only valid SDK packages.
+          "$SDKMANAGER" --sdk_root="$SDK" --install \
             "platform-tools" \
             "platforms;android-36" \
             "build-tools;35.0.0" \
             "ndk;28.2.13676358"
 
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$SDK/ndk/28.2.13676358" >> "$GITHUB_ENV"
 
-      - name: Accept Android licenses
-        shell: bash
-        run: |
-          set +e
+          echo "Android SDK installation completed."
 
-          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" \
-            -name sdkmanager -type f | sort | tail -n 1)"
-
-          yes | "$SDKMANAGER" --licenses
-          STATUS=${PIPESTATUS[1]}
-
-          set -e
-
-          if [ "$STATUS" -ne 0 ]; then
-            echo "Android SDK license acceptance failed."
-            exit "$STATUS"
-          fi
-
+      # 6. Install cargo-ndk
       - name: Install cargo-ndk
         shell: bash
         run: |
-          cargo install cargo-ndk --locked
+          set -euo pipefail
 
-      - name: Cache Rust dependencies
+          if ! command -v cargo-ndk >/dev/null 2>&1; then
+            cargo install cargo-ndk --locked
+          fi
+
+          cargo ndk --version
+
+      # 7. Rust build cache
+      - name: Cache Rust Build
         uses: Swatinem/rust-cache@v2
         with:
-          key: bismc-android-arm64
+          workspaces: |
+            . -> target
 
-      - name: Verify environment
+      # 8. Verify project
+      - name: Verify BisMC Source
         shell: bash
         run: |
           set -euo pipefail
 
-          test -f packaging/android/build_apk.py
+          echo "Checking BisMC Android build files..."
+
+          if [ ! -f "packaging/android/build_apk.py" ]; then
+            echo "ERROR: Android build script not found."
+            exit 1
+          fi
+
+          echo "Build script found."
 
           python3 --version
+          java -version
           rustc --version
           cargo --version
-          java -version
+          cargo ndk --version
 
-          echo "Android SDK: $ANDROID_HOME"
-          ls "$ANDROID_HOME/platforms"
-          ls "$ANDROID_HOME/build-tools"
-
-      - name: Build Android APK
+      # 9. Build Android APK
+      - name: Build BisMC ARM64 APK
         shell: bash
+        env:
+          ANDROID_ABI: arm64-v8a
         run: |
           set -euo pipefail
 
+          # Avoid the experimental dynamic Rust build configuration.
           unset RUSTFLAGS || true
 
           python3 packaging/android/build_apk.py \
             --abi arm64-v8a \
             --profile quick
 
-      - name: Detect and prepare BisMC APK
+      # 10. Find and package the actual APK
+      - name: Package BisMC APK
         shell: bash
         run: |
           set -euo pipefail
 
-          echo "Searching for APK files..."
-
-          find target -type f -name "*.apk" -print
-
           mkdir -p target/bismc-release
 
-          APK=""
+          EXPECTED="target/android/starling-0.9.0-arm64-v8a.apk"
 
-          for CANDIDATE in \
-            "target/android/bismc-0.9.0-arm64-v8a.apk" \
-            "target/android/starling-0.9.0-arm64-v8a.apk"
-          do
-            if [ -s "$CANDIDATE" ]; then
-              APK="$CANDIDATE"
-              break
-            fi
-          done
+          if [ -f "$EXPECTED" ]; then
+            APK="$EXPECTED"
+          else
+            echo "Expected filename not found. Searching target..."
 
-          if [ -z "$APK" ]; then
-            while IFS= read -r CANDIDATE; do
-              case "$(basename "$CANDIDATE")" in
-                unsigned.apk|aligned.apk|base.apk)
-                  continue
-                  ;;
-              esac
-
-              if [ -s "$CANDIDATE" ]; then
-                APK="$CANDIDATE"
-                break
-              fi
-            done < <(
-              find target/android -maxdepth 1 -type f \
-                -name "*.apk" | sort
+            mapfile -t APK_FILES < <(
+              find target -type f -name "*.apk" \
+                ! -name "unsigned.apk" \
+                ! -name "aligned.apk" \
+                ! -name "base.apk" \
+                | sort
             )
+
+            if [ "${#APK_FILES[@]}" -eq 0 ]; then
+              echo "ERROR: No final APK was generated."
+              find target -type f -print || true
+              exit 1
+            fi
+
+            APK="${APK_FILES[0]}"
           fi
 
-          if [ -z "$APK" ]; then
-            echo "ERROR: Final APK not found."
+          echo "Using APK: $APK"
+
+          if [ ! -s "$APK" ]; then
+            echo "ERROR: APK is empty."
             exit 1
           fi
 
-          echo "Selected APK: $APK"
-
           cp "$APK" \
             target/bismc-release/BisMC-Launcher-0.9.0-ARM64.apk
+
+          echo "APK_SIZE=$(du -h "$APK" | cut -f1)" >> "$GITHUB_ENV"
 
           sha256sum \
             target/bismc-release/BisMC-Launcher-0.9.0-ARM64.apk \
             > target/bismc-release/SHA256SUMS.txt
 
-          ls -lh target/bismc-release/
+          echo "APK packaging completed."
 
+      # 11. Verify APK
       - name: Verify APK
         shell: bash
         run: |
@@ -220,31 +213,50 @@ jobs:
 
           APK="target/bismc-release/BisMC-Launcher-0.9.0-ARM64.apk"
 
-          test -s "$APK"
-          unzip -t "$APK" >/dev/null
+          if [ ! -f "$APK" ]; then
+            echo "ERROR: BisMC APK is missing."
+            exit 1
+          fi
 
-          echo "APK verification successful."
+          echo "Checking APK archive..."
 
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+          unzip -t "$APK"
+
+          echo "Checking APK information..."
+          ls -lh "$APK"
+
+          echo "SHA256:"
+          cat target/bismc-release/SHA256SUMS.txt
+
+      # 12. Upload APK to GitHub Actions
+      - name: Upload BisMC APK
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ inputs.release_tag || github.ref_name }}
-          name: BisMC Launcher ${{ inputs.release_tag || github.ref_name }}
-          body: |
-            # BISMC LAUNCHER
-
-            AETHER FORGE × NEON CORE
-
-            Built Beyond Vanilla.
-
-            Android ARM64 release.
-
-            Included:
-            - BisMC Launcher APK
-            - SHA256 checksum
-          files: |
+          name: BisMC-Launcher-Android-ARM64
+          path: |
             target/bismc-release/BisMC-Launcher-0.9.0-ARM64.apk
             target/bismc-release/SHA256SUMS.txt
-          draft: false
-          prerelease: true
-          fail_on_unmatched_files: true
+          if-no-files-found: error
+          retention-days: 30
+
+      # 13. Build summary
+      - name: Build Summary
+        if: always()
+        shell: bash
+        run: |
+          echo "## BisMC Launcher Build" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Project: BisMC Launcher" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Android ABI: ARM64-v8a" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Android Platform: 36" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Build Tools: 35.0.0" >> "$GITHUB_STEP_SUMMARY"
+          echo "- NDK: 28.2.13676358" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Java: 25" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+
+          if [ -f "target/bismc-release/BisMC-Launcher-0.9.0-ARM64.apk" ]; then
+            echo "### APK generated successfully" >> "$GITHUB_STEP_SUMMARY"
+            ls -lh target/bismc-release/ >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "### APK not generated" >> "$GITHUB_STEP_SUMMARY"
+          fi
